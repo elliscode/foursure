@@ -119,6 +119,10 @@
   .delete-btn:hover { background: #d9483a; }
   .queue-difficulty-row { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; color: #333; }
   .queue-difficulty-chip { background: #f0f0f0; border-radius: 6px; padding: 3px 8px; }
+  .dup-word { background: #c0392b; color: #fff; border-radius: 3px; padding: 0 3px; }
+  .build-slot.has-dup { outline: 2px solid #c0392b; }
+  .dup-warning { font-size: 12px; font-weight: 700; color: #c0392b; }
+  #build-status.dup-error { color: #c0392b; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -500,9 +504,16 @@ function buildAvailableGroupCard(group) {
   const card = document.createElement('div');
   card.className = 'card';
 
+  const alreadyAdded = buildingGroups.some(function (g) { return g.key2 === group.key2; });
+  // Words this group would duplicate if added (against the in-progress
+  // puzzle, or repeats within the group itself). Still addable, so the
+  // admin can swap groups around, but Submit stays blocked until resolved.
+  const others = buildingGroups.filter(function (g) { return g.key2 !== group.key2; });
+  const dups = findDuplicateWords(others.concat([group]));
+
   const words = document.createElement('div');
   words.className = 'card-words';
-  words.innerText = group.words.join(', ');
+  renderWordsInto(words, group.words, dups);
   card.appendChild(words);
 
   const category = document.createElement('div');
@@ -510,11 +521,18 @@ function buildAvailableGroupCard(group) {
   category.innerText = group.category;
   card.appendChild(category);
 
+  const conflicting = group.words.filter(function (w) { return dups.has(normalizeWord(w)); });
+  if (conflicting.length) {
+    const warning = document.createElement('div');
+    warning.className = 'dup-warning';
+    warning.innerText = `Duplicate word(s): ${conflicting.join(', ').toUpperCase()}`;
+    card.appendChild(warning);
+  }
+
   const actions = document.createElement('div');
   actions.className = 'actions';
   const addBtn = document.createElement('button');
   addBtn.className = 'add-btn';
-  const alreadyAdded = buildingGroups.some(function (g) { return g.key2 === group.key2; });
   const full = buildingGroups.length >= 4;
   addBtn.innerText = alreadyAdded ? 'Added' : 'Add';
   addBtn.disabled = alreadyAdded || full;
@@ -523,6 +541,46 @@ function buildAvailableGroupCard(group) {
   card.appendChild(actions);
 
   availableGroupsDiv.appendChild(card);
+}
+
+// --- Duplicate word checking -------------------------------------------
+// Every one of a puzzle's 16 words must be unique, both across groups and
+// within a single group. Compared case-insensitively with whitespace
+// collapsed; create_puzzle_route enforces the same rule server-side.
+function normalizeWord(word) {
+  return String(word).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+// Returns the Set of normalized words appearing more than once across the
+// given groups (including repeats inside one group).
+function findDuplicateWords(groups) {
+  const seen = new Set();
+  const dups = new Set();
+  groups.forEach(function (g) {
+    g.words.forEach(function (w) {
+      const n = normalizeWord(w);
+      if (seen.has(n)) dups.add(n);
+      seen.add(n);
+    });
+  });
+  return dups;
+}
+
+// Renders a group's words comma-separated into el, wrapping any word whose
+// normalized form is in dupSet in a red highlight span.
+function renderWordsInto(el, words, dupSet) {
+  el.innerHTML = '';
+  words.forEach(function (w, i) {
+    if (i > 0) el.appendChild(document.createTextNode(', '));
+    if (dupSet.has(normalizeWord(w))) {
+      const span = document.createElement('span');
+      span.className = 'dup-word';
+      span.innerText = w;
+      el.appendChild(span);
+    } else {
+      el.appendChild(document.createTextNode(w));
+    }
+  });
 }
 
 function addToBuildingPuzzle(group) {
@@ -547,6 +605,7 @@ function removeFromBuildingPuzzle(groupId) {
 // the button can't be clicked into an error in the first place.
 function renderBuildSlots() {
   buildSlotsDiv.innerHTML = '';
+  const dups = findDuplicateWords(buildingGroups);
   for (let i = 0; i < 4; i++) {
     const entry = buildingGroups[i];
     const slot = document.createElement('div');
@@ -557,10 +616,11 @@ function renderBuildSlots() {
       continue;
     }
 
-    slot.className = 'build-slot';
+    const slotHasDup = entry.words.some(function (w) { return dups.has(normalizeWord(w)); });
+    slot.className = slotHasDup ? 'build-slot has-dup' : 'build-slot';
     const words = document.createElement('div');
     words.className = 'card-words';
-    words.innerText = entry.words.join(', ');
+    renderWordsInto(words, entry.words, dups);
     slot.appendChild(words);
 
     const category = document.createElement('div');
@@ -599,6 +659,7 @@ function renderBuildSlots() {
 
 function isBuildingPuzzleValid() {
   if (buildingGroups.length !== 4) return false;
+  if (findDuplicateWords(buildingGroups).size > 0) return false;
   const difficulties = buildingGroups.map(function (g) { return g.difficulty; });
   return new Set(difficulties).size === 4 && difficulties.every(function (d) { return [1, 2, 3, 4].includes(d); });
 }
@@ -606,7 +667,11 @@ function isBuildingPuzzleValid() {
 function updateSubmitButtonState() {
   const valid = isBuildingPuzzleValid();
   submitPuzzleBtn.disabled = !valid;
-  if (buildingGroups.length < 4) {
+  const dups = findDuplicateWords(buildingGroups);
+  buildStatusEl.classList.toggle('dup-error', dups.size > 0);
+  if (dups.size > 0) {
+    buildStatusEl.innerText = `Duplicate words: ${Array.from(dups).join(', ').toUpperCase()}. Every word in the puzzle must be unique.`;
+  } else if (buildingGroups.length < 4) {
     buildStatusEl.innerText = `${buildingGroups.length}/4 groups added.`;
   } else if (!valid) {
     buildStatusEl.innerText = 'Each of 1, 2, 3, and 4 must be assigned to exactly one group.';

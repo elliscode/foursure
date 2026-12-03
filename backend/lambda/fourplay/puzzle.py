@@ -41,6 +41,10 @@ def _get_group(group_id):
     return decimal_to_number(dynamo_obj_to_python_obj(result["Item"]))
 
 
+def _normalize_word(word):
+    return " ".join(str(word).split()).lower()
+
+
 def _query_puzzles(filter_expression, expr_names=None, expr_values=None):
     names = {"#key1": "key1"}
     names.update(expr_names or {})
@@ -98,6 +102,25 @@ def create_puzzle_route(event, admin_phone, body):
             )
         groups.append(
             {"groupId": group_id, "category": group["category"], "words": group["words"], "difficulty": difficulty}
+        )
+
+    # Every one of the 16 words must be unique — across groups and within a
+    # single group — or the puzzle is ambiguous/unsolvable. Compared
+    # case-insensitively with whitespace collapsed, matching admin.html's
+    # findDuplicateWords().
+    seen = set()
+    duplicates = []
+    for group in groups:
+        for word in group["words"]:
+            normalized = _normalize_word(word)
+            if normalized in seen and normalized not in duplicates:
+                duplicates.append(normalized)
+            seen.add(normalized)
+    if duplicates:
+        return format_response(
+            event=event,
+            http_code=400,
+            body=f"Duplicate words in puzzle: {', '.join(d.upper() for d in duplicates)}",
         )
 
     puzzle_id = str(uuid.uuid4())
